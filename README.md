@@ -4,7 +4,7 @@ This repository contains an implementation of the **surface force model** - a co
 
 It is associated to the preprint:
 
-**Push and Pull: Modelling Bidirectional Cell--Matrix Mechanics During Confined Cell Migration**
+**Modelling the push and pull of bidirectional cell--matrix mechanics in confined cell migration**
 
 by authors **Saber Shakibi** and **Erika Tsingos**
 
