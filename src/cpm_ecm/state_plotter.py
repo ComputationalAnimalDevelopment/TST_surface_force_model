@@ -1,0 +1,330 @@
+"""Model state viewer
+ 
+Based on artist.py in TST-MD
+"""
+import logging
+from pathlib import Path
+from typing import List, Optional, Tuple
+ 
+import matplotlib
+try:
+    matplotlib.use('Qt5Agg')
+except ImportError:
+    matplotlib.use('Agg')
+from matplotlib.contour import QuadContourSet
+from matplotlib.image import AxesImage
+from matplotlib.lines import Line2D
+import matplotlib.pyplot as plt
+import numpy as np
+import numpy.typing as npt
+ 
+from tissue_simulation_toolkit.ecm.ecm import ParticleType
+ 
+ 
+_logger = logging.getLogger(__name__)
+
+ 
+class StatePlotter:
+    """Plots the simulation state on the screen or to a file."""
+    def __init__(self, Lx: float, Ly: float, img_height: int = 480, offscreen_flag: bool = False) -> None:
+        """Create a Viewer
+ 
+        Image width will be set automatically based on the height and the Lx/Ly
+        aspect ratio.
+ 
+        Args:
+            Lx: Half-length in the x direction of the model domain
+            Ly: Half-length in the y direction of the model domain
+            img_height: Height of the image in pixels
+            offscreen_flag: A flag useful for switching to offscreen mode.
+        """
+        self._Lx = Lx
+        self._Ly = Ly
+        self._img_height = img_height
+        self._img_width = int(img_height * Lx / Ly)
+        self._dpi = 100.0
+        offset = 0
+        self._n_dim=2
+ 
+        if offscreen_flag:
+            matplotlib.use('Agg')
+ 
+        figsize = (self._img_width / self._dpi, self._img_height / self._dpi)
+        self._fig = plt.figure(figsize=figsize, dpi=self._dpi)
+        if self._n_dim==3:
+            self._ax = self._fig.add_subplot(projection='3d')
+            self._ax.set_axis_off()
+            self._ax.set_xlim(-self._Lx, self._Lx + offset)
+            # flip y-axis to match TST graphics
+            self._ax.set_ylim(self._Ly + offset, -self._Ly )
+ 
+            # NOTE: 3D branch is unused (n_dim is hard-coded to 2) and was
+            # not touched by the grid fix.
+            x = np.linspace(-self._Lx, self._Lx, int(2 * self._Lx))
+            y = np.linspace(-self._Ly, self._Ly, int(2 * self._Ly))
+        else:
+            self._ax = plt.axes((0, 0, 1, 1), frameon = False, xticks=[], yticks=[])
+ 
+            self._ax.set_xlim(-offset, 2 * self._Lx + offset)
+            # flip y-axis to match TST graphics
+            self._ax.set_ylim(2 * self._Ly + offset, -offset)
+ 
+            x = np.arange(int(2 * self._Lx))
+            y = np.arange(int(2 * self._Ly))
+        self._cpm_grid = np.meshgrid(x, y, indexing='ij')
+ 
+        self._bond_lines: List[Line2D] = []
+        self._adhesion_marks, = plt.plot(
+                [], [], 'o', alpha = 1.0, markersize = 2,
+                zorder = 2.1)
+ 
+        self._membrane_marks, = plt.plot(
+                [], [], 'o', alpha = 1.0, markersize = 2,
+                zorder = 2.0)
+ 
+        # Time Label
+        Time_label_flag = True
+        if Time_label_flag:
+            self._time_label: Optional[Text] = None
+ 
+        self._cpm_contours: Optional[QuadContourSet] = None
+        self._cpm_contour_fill: Optional[QuadContourSet] = None
+        self._pde_image: Optional[AxesImage] = None
+        self._act_image: Optional[AxesImage] = None
+        self._quiver: Optional[plt.quiver] = None
+ 
+        # Ensure attribute exists before draw() accesses it
+        self._reference_particles = None
+ 
+        plt.ioff()
+ 
+    def draw(self, i: int, 
+             par_pos: npt.NDArray[np.float64],
+             par_type: npt.NDArray[np.int32], 
+             bond_groups: npt.NDArray[np.int32],
+             bond_types: npt.NDArray[np.int32],
+             pde: npt.NDArray[np.float64], 
+             cpm: npt.NDArray[np.int32], 
+             actfield: dict, 
+             draw: bool = True, save: bool = True, out_dir: Optional[Path] = None,
+             output_format: str = 'png',offscreen: bool = False) -> None:
+        """Update the diagram with new data
+ 
+        Args:
+            par_pos: Particle positions as an Nx2 array
+            par_type: Particle types as an N-vector
+            bond_groups: Ids of bonded particles, Mx2 array
+            bond_types: Bond type ids, length M; 0 = normal fibers,
+                        anything else = crosslink
+            pde: Concentrations, L x SizeX x SizeY array
+            cpm: Cellular Potts state, SizeX x SizeY array
+            actfield: Act level, SizeX x SizeY array
+            draw: Whether to draw to a window on the screen
+            save: Whether to save to file in out_dir
+            out_dir: Where to write output, if any
+            output_format: Format of the output file
+        """
+        
+        self._draw_ecm(par_pos, par_type, bond_groups, bond_types)
+        self._draw_pde(pde)
+        self._draw_cpm(cpm)
+        self._draw_act(actfield)
+        if self._reference_particles is not None:
+            self.plot_deformation(par_pos,par_type, self._reference_particles)
+ 
+        if hasattr(self, "_time_label"):
+            self._draw_time_label(i)
+ 
+        if save:
+            if out_dir is None:
+                raise RuntimeError('Trying to save image, but no out_dir specified')
+            file_name = str(out_dir / f'state_{i:05d}.{output_format}')
+            self._fig.savefig(file_name, format=output_format, dpi=self._dpi)
+ 
+        if draw:
+            plt.draw()
+            plt.show(block=False)
+            plt.pause(0.000001)
+    
+    def plot_deformation(self, current_particles, current_types, reference_particles) -> None:
+        """ Plot a deformation field on the current plot, by drawing lines from the reference positions to the current positions."""
+        # Extract only free particles for the deformation overlay based on the particle types. Assuming that free particles are of type 0.
+        free_particle_mask = current_types == 0
+ 
+        # Apply a filter to show a sparser set of deformation vectors for better visualization. This is based on the reference positions, so that the same particles are shown in each frame.
+        # You can adjust the density of the vectors by changing the step size in the slicing.
+        sparse_mask = np.zeros_like(free_particle_mask)
+        sparse_mask[::3] = True  # Show every 6th particle, adjust as needed
+        combined_mask = free_particle_mask & sparse_mask
+    
+        current_free_particles = current_particles[combined_mask]
+        reference_free_particles = reference_particles['positions'].array[combined_mask]
+        par_pos = current_free_particles
+        reference_positions = reference_free_particles
+ 
+        # Calculate the deformation vectors
+        deformation = par_pos - reference_positions
+        # scaling factor for the deformation vectors, adjust as needed for better visualization
+        scale_factor = 0.2
+        # Draw the deformation vectors a vector field
+        if self._quiver:
+            self._quiver.set_offsets(par_pos)
+            self._quiver.set_UVC(deformation[:, 0], deformation[:, 1])
+        else:
+            self._quiver = self._ax.quiver(par_pos[:, 0], par_pos[:, 1], deformation[:, 0], deformation[:, 1], angles='xy', scale_units='xy', scale=scale_factor, color='#785EF0', alpha=1, zorder=3)
+ 
+    def _draw_time_label(self,i) -> None:
+        label_text = "Time = {0:04} MCS".format(i)
+        if self._time_label is None:
+            self._time_label = self._ax.text(20,480,label_text,size=15)
+        else:
+            self._time_label.set_text(label_text)
+ 
+    def _draw_ecm(
+            self, par_pos: npt.NDArray[np.float64], par_type: npt.NDArray[np.int32],
+            bond_groups: npt.NDArray[np.int32], bond_types: Optional[npt.NDArray[np.int32]] = None,
+            draw_membrane : bool = False) -> None:
+        """Update the ECM part of the diagram
+ 
+        Args:
+            par_pos: Particle positions as an Nx2 array
+            par_type: Particle types as an N-vector
+            bond_groups: Ids of bonded particles, Mx2 array
+            bond_types: Bond type ids, length M; 0 = normal fibers,
+                        anything else = crosslink
+        """
+        n_dim = self._n_dim
+        pos_x = par_pos[:, 0]
+        pos_y = par_pos[:, 1]
+        if n_dim == 3:
+            pos_z = par_pos[:, 2]
+        box_size = self._Lx
+ 
+        # Removing duplicated items from bond_groups.
+        # This avoids redrawing fibers on the edges of different domains 
+        # in parallel simulations
+        unique_keys = []
+        keep_idx = []
+
+        for i in range(len(bond_groups)):
+            key = tuple(sorted(bond_groups[i, :]))
+            if key not in unique_keys:
+                unique_keys.append(key)
+                keep_idx.append(i)
+
+        bond_groups = np.array(unique_keys)
+
+        if bond_types is not None:
+            bond_types = bond_types[keep_idx]
+ 
+        _logger.debug(f'bond_groups: {len(bond_groups)}')
+        _logger.debug(f'bond_lines: {len(self._bond_lines)}')
+        
+        for i in range(len(bond_groups)):
+            x = [pos_x[bond_groups[i, 0]], pos_x[bond_groups[i, 1]]]
+            y = [pos_y[bond_groups[i, 0]], pos_y[bond_groups[i, 1]]]
+            if n_dim==3:
+                z = [pos_z[bond_groups[i, 0]], pos_z[bond_groups[i, 1]]]
+            else:
+                z = [0,0]
+
+            bond_length = np.sqrt((x[1]-x[0])**2+(y[1]-y[0])**2+(z[1]-z[0])**2)
+            if bond_length <= box_size*0.5:
+
+                # Decide colour: bond type 0 = normal fiber, anything else = crosslink
+                if bond_types is not None and i < len(bond_types):
+                    bt = int(bond_types[i])
+                    color = '#40597F' if bt == 0 else '#EB7421'
+                else:
+                    color = '#40597F'
+
+                # update the line data
+                if i < len(self._bond_lines):
+                    self._bond_lines[i].set_data(x, y)
+                    self._bond_lines[i].set_visible(True)
+                    self._bond_lines[i].set_color(color)
+                else:
+                    if n_dim == 3:
+                        thickness=10
+                        if (abs(z[0])< thickness and abs(z[1])< thickness):
+                            line, = plt.plot(x, y, z, '-', color=color, alpha=0.8, linewidth= 0.5)
+                            self._bond_lines.append(line)
+                    else:
+                        line, = plt.plot(x, y, '-', color=color, alpha=0.8, linewidth= 0.5)
+                        self._bond_lines.append(line)
+            else:
+                # We do not draw bonds bigger than half box size to avoid issues with bonds that pass the periodic conditions.
+                # This can be improved by drawing two lines, one from particle i to the edge of the box + one from the other edge to the next particle
+                if i < len(self._bond_lines):
+                    self._bond_lines[i].set_visible(False)
+ 
+        # Hide bond_lines that are not in the bond_groups.
+        if len(self._bond_lines) > len(bond_groups):
+            for i in range(len(bond_groups),len(self._bond_lines)):
+                self._bond_lines[i].set_visible(False)
+ 
+        adhesions = par_pos[par_type == ParticleType.adhesion.value]
+        self._adhesion_marks.set_data(adhesions[:, 0], adhesions[:, 1])
+        self._adhesion_marks.set_color('#0BAA00')
+ 
+        if draw_membrane:
+            membranes = par_pos[par_type == ParticleType.membrane.value]
+            self._membrane_marks.set_data(membranes[:, 0], membranes[:, 1])
+            self._membrane_marks.set_color('#008000')
+ 
+    def _draw_pde(self, pde: npt.NDArray[np.float64]) -> None:
+        """Update the PDE part of the diagram
+ 
+        Args:
+            pde: Concentrations, L x SizeX x SizeY array
+        """
+        if self._pde_image:
+            self._pde_image.remove()
+ 
+        # If pde[0] is indexed [x, y], pass pde[0].T here
+        self._pde_image = plt.imshow(
+                pde[0], origin = 'upper', cmap = matplotlib.colormaps['hot_r'])
+ 
+    def _draw_act(self, actfield: dict) -> None:
+        """Update the ACT part of the diagram
+ 
+        Args:
+            actfield: Act level, SizeX x SizeY array
+        """
+        if self._act_image:
+            self._act_image.remove()
+ 
+        # Converting the dictonary data into an integer grid
+        act_grid= np.zeros((int(2 * self._Ly),int(2 * self._Lx)),dtype=int)
+        for key in actfield.keys():
+            comma_loc = key.find(',')
+            i = int(key[:comma_loc])
+            j = int(key[comma_loc+1:])
+            act_grid[j,i] = actfield[key]
+ 
+        self._act_image = plt.imshow(
+                act_grid, origin = 'upper', cmap = matplotlib.colormaps['hot_r'])
+ 
+    def _draw_cpm(self, cpm: npt.NDArray[np.int32]) -> None:
+        """Update the CPM state part of the diagram
+ 
+        Args:
+            cpm: Cellular Potts state, SizeX x SizeY array
+        """
+        if self._cpm_contours:
+                self._cpm_contours.remove()
+ 
+        if self._cpm_contour_fill:
+            self._cpm_contour_fill.remove()
+ 
+        # this skips the contour at the edge, between -1 and 0
+        levels = np.array([0.5, np.maximum(np.max(cpm),1) + 0.5])
+        self._cpm_contour_fill = plt.contourf(
+                self._cpm_grid[0], self._cpm_grid[1], cpm, levels = levels,
+                alpha = 0.5, colors = '#CDAECD')
+ 
+        self._cpm_contours = plt.contour(
+                self._cpm_grid[0], self._cpm_grid[1], cpm,
+                alpha = 1, colors = ['#A16EA1'], linewidths = 0.1,
+                antialiased = False, zorder = 2.05, levels = levels)
+ 
