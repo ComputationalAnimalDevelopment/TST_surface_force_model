@@ -4,7 +4,7 @@ This repository contains an implementation of the **surface force model** - a co
 
 It is associated to the preprint:
 
-**Pushing and pulling the matrix during cell migration using a hybrid cellular Potts model**
+**Push and Pull: Modelling Bidirectional Cell--Matrix Mechanics During Confined Cell Migration**
 
 by authors **Saber Shakibi** and **Erika Tsingos**
 
