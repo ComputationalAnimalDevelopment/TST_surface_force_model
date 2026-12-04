@@ -8,6 +8,8 @@ It is associated to the preprint:
 
 by authors **Saber Shakibi** and **Erika Tsingos**
 
+[https://doi.org/10.64898/2026.11.29.770023](https://www.biorxiv.org/content/10.64898/2026.11.29.770023v1)
+
 ---
 For the cellular Potts model implementation, we make use of a version of [Tissue Simulation Toolkit 2.0](https://github.com/mathbioleiden/Tissue-Simulation-Toolkit) which is included in the repository for convenience.
 For the bead-spring extracellular matrix simulation, we use the molecular dynamics package [HOOMD-blue](https://github.com/glotzerlab/hoomd-blue). Software components are bridged using [MUSCLE3](https://github.com/multiscale/muscle3).
